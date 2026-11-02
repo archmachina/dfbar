@@ -9,7 +9,6 @@ import shlex
 import subprocess
 import sys
 import tempfile
-import io
 
 logger = logging.getLogger(__name__)
 
@@ -56,24 +55,32 @@ class SpecSession():
         for line in lines:
             check_type(line, str, "Invalid type for lines member. Must be str")
 
-        # Look for any of the Dockerfile options affecting the build or run
+        # Look for any of the Dockerfile options affecting the build or run.
+        # Each directive keyword is followed by a negative lookahead for a
+        # word character so a comment like "# BUILD_OPTSOMETHING" or
+        # "# USE_SHELLING" is not misread as the directive it merely starts with
         for line in lines:
-            match = re.search(r"^\s*#\s*BUILD_OPTS\s*(.*)", line)
+            # Append any build options for this Dockerfile
+            match = re.search(r"^\s*#\s*BUILD_OPTS(?![A-Za-z0-9_])\s*(.*)", line)
             if match is not None:
                 self.build_opts = f"{self.build_opts} {match.groups()[0]}"
                 continue
 
-            match = re.search(r"^\s*#\s*RUN_OPTS\s*(.*)", line)
+            # Append any run options for this Dockerfile
+            match = re.search(r"^\s*#\s*RUN_OPTS(?![A-Za-z0-9_])\s*(.*)", line)
             if match is not None:
                 self.run_opts = f"{self.run_opts} {match.groups()[0]}"
                 continue
 
-            match = re.search(r"^\s*#\s*IMAGE_OPTS\s*(.*)", line)
+            # Append any image options for this Dockerfile
+            match = re.search(r"^\s*#\s*IMAGE_OPTS(?![A-Za-z0-9_])\s*(.*)", line)
             if match is not None:
                 self.image_opts = f"{self.image_opts} {match.groups()[0]}"
                 continue
 
-            match = re.search(r"^\s*#\s*USE_SHELL\s*(.*)", line)
+            # Enable shell parsing for this Dockerfile, failing if the caller
+            # has not explicitly allowed it
+            match = re.search(r"^\s*#\s*USE_SHELL(?![A-Za-z0-9_])\s*(.*)", line)
             if match is not None:
                 if not self.allow_shell:
                     raise Exception(
@@ -83,26 +90,38 @@ class SpecSession():
                 self.shell = True
                 continue
 
-            match = re.search(r"^\s*#\s*ENGINE\s*(.*)", line)
+            # Override the container engine, validating it is a supported choice
+            match = re.search(r"^\s*#\s*ENGINE(?![A-Za-z0-9_])\s*(.*)", line)
             if match is not None:
                 engine_opt = match.groups()[0].strip()
                 if engine_opt not in ["docker", "podman"]:
                     raise Exception("Unsupported engine. Must be podman or docker")
 
                 self.engine = engine_opt
+                continue
 
+            # Mode-specific directives only apply when a mode has been set
             if self.mode is not None and self.mode != "":
-                match = re.search(r"^\s*#\s*" + self.mode + r"_BUILD_OPTS\s*(.*)", line)
+                # Append any mode-specific build options for this Dockerfile
+                match = re.search(
+                    r"^\s*#\s*" + self.mode + r"_BUILD_OPTS(?![A-Za-z0-9_])\s*(.*)", line
+                )
                 if match is not None:
                     self.build_opts = f"{self.build_opts} {match.groups()[0]}"
                     continue
 
-                match = re.search(r"^\s*#\s*" + self.mode + r"_RUN_OPTS\s*(.*)", line)
+                # Append any mode-specific run options for this Dockerfile
+                match = re.search(
+                    r"^\s*#\s*" + self.mode + r"_RUN_OPTS(?![A-Za-z0-9_])\s*(.*)", line
+                )
                 if match is not None:
                     self.run_opts = f"{self.run_opts} {match.groups()[0]}"
                     continue
 
-                match = re.search(r"^\s*#\s*" + self.mode + r"_IMAGE_OPTS\s*(.*)", line)
+                # Append any mode-specific image options for this Dockerfile
+                match = re.search(
+                    r"^\s*#\s*" + self.mode + r"_IMAGE_OPTS(?![A-Za-z0-9_])\s*(.*)", line
+                )
                 if match is not None:
                     self.image_opts = f"{self.image_opts} {match.groups()[0]}"
                     continue
@@ -140,11 +159,15 @@ class SpecSession():
             stderr=subprocess.STDOUT,
             env=self.env
         )
+        # Bail out if the build failed, surfacing the engine's output
         if proc.returncode != 0:
-            logger.error(proc.stdout.decode("ascii"))
+            logger.error(proc.stdout.decode("utf-8", errors="replace"))
             return proc.returncode
 
-        self.docker_image = proc.stdout.decode("ascii").splitlines()[-1]
+        # The image id is the last line the engine printed on success
+        output_lines = proc.stdout.decode("utf-8", errors="replace").splitlines()
+        check_val(len(output_lines) > 0, "Build succeeded, but produced no image id output")
+        self.docker_image = output_lines[-1]
         logger.debug("Docker image SHA: %s", self.docker_image)
 
         return 0
@@ -194,7 +217,7 @@ def add_dockerfile_content(temp_file, dockerfile, limit=10):
     for line in lines:
 
         # Check for an include match
-        match = re.search(r"^\s*#\s*INCLUDE\s*(.*)", line)
+        match = re.search(r"^\s*#\s*INCLUDE(?![A-Za-z0-9_])\s*(.*)", line)
         if match is not None:
             filename = match.groups()[0].strip()
 
