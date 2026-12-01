@@ -89,6 +89,55 @@ class TestBuildRegressions:
         with pytest.raises(ValueError, match="no image id output"):
             session.build()
 
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "my project",
+            "$HOME",
+            "$(echo injected)",
+            "`echo injected`",
+            "it's",
+            'say "hi"',
+            "back\\slash",
+            "a; echo injected",
+            "*",
+        ],
+    )
+    @pytest.mark.parametrize("shell", [True, False])
+    def test_build_paths_reach_the_engine_unchanged(self, tmp_path, monkeypatch, shell, name):
+        # Regression test: the spec and expanded Dockerfile paths were added to
+        # the build command unquoted, so spaces split them, variables in them
+        # were expanded and, with USE_SHELL, the host shell ran any commands.
+        monkeypatch.setenv("DFBAR_TEST_VALUE", "expanded")
+        args_file = tmp_path / "args"
+        engine = tmp_path / "engine"
+        engine.write_text(
+            f"#!/bin/sh\nprintf '%s\\0' \"$@\" > '{args_file}'\necho sha256:xyz\n"
+        )
+        engine.chmod(0o755)
+
+        session = make_session()
+        session.engine = str(engine)
+        session.shell = shell
+        session.spec = f"/tmp/{name}"
+        session.expanded_dockerfile = f"/tmp/{name}/expanded"
+        session.build_opts = ' --build-arg "VALUE=$DFBAR_TEST_VALUE"'
+
+        assert session.build() == 0
+
+        # Each argument ends with a NUL, so drop the empty item after the last one.
+        # Variables in BUILD_OPTS must still be expanded.
+        received = args_file.read_text().split("\0")[:-1]
+        assert received == [
+            "build",
+            "-f",
+            f"/tmp/{name}/expanded",
+            "-q",
+            f"/tmp/{name}",
+            "--build-arg",
+            "VALUE=expanded",
+        ]
+
 
 class TestRun:
     def test_run_without_shell_appends_custom_opts_as_separate_args(self, monkeypatch):

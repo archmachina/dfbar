@@ -139,15 +139,17 @@ class SpecSession():
 
     def build(self) -> int:
         # Perform a build of the Dockerfile
-        build_cmd = f"{self.engine} build -f {self.expanded_dockerfile} -q {self.spec} {self.build_opts}"
+        build_args = [self.engine, "build", "-f", self.expanded_dockerfile, "-q", self.spec]
 
         call_args: list[str] | str
 
+        # Pass the paths to the engine unchanged, whether or not the shell is used.
+        # Only BUILD_OPTS is expanded.
         if self.shell:
-            call_args = build_cmd
+            call_args = f"{shlex.join(build_args)} {self.build_opts}"
         else:
-            call_args = shlex.split(build_cmd)
-            call_args = [os.path.expandvars(x) for x in call_args]
+            build_opts = [os.path.expandvars(x) for x in shlex.split(self.build_opts)]
+            call_args = build_args + build_opts
 
         logger.debug("Build call args: %s", call_args)
 
@@ -272,7 +274,9 @@ def process_docker_spec(
     else:
         if os.path.isfile(spec):
             dockerfile = spec
-            spec = os.path.dirname(dockerfile)
+
+            # A Dockerfile named without a directory is in the current directory
+            spec = os.path.dirname(dockerfile) or "."
         elif os.path.isdir(spec):
             dockerfile = os.path.join(spec, "Dockerfile")
         else:

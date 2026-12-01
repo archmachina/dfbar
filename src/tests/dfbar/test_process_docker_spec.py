@@ -88,6 +88,22 @@ class TestProcessDockerSpecEndToEnd:
         assert "sha256:abc123" in captured["run_args"]
         assert "extra-arg" in captured["run_args"]
 
+    def test_dockerfile_in_current_directory_builds_from_that_directory(self, tmp_path, monkeypatch):
+        # Regression test: a Dockerfile named without a directory left the spec
+        # empty, so the build command had no build directory.
+        write_file(tmp_path / "Dockerfile", "FROM python:3.13\n")
+        monkeypatch.chdir(tmp_path)
+        captured = {}
+
+        def fake_run(call_args, **kwargs):
+            captured["build_args"] = call_args
+            return subprocess.CompletedProcess(args=[], returncode=0, stdout=b"sha256:abc123\n")
+
+        monkeypatch.setattr(dfbar.dfbar.subprocess, "run", fake_run)
+
+        assert dfbar.dfbar.process_docker_spec("Dockerfile", run=False) == 0
+        assert captured["build_args"][-2:] == ["-q", "."]
+
 
 def write_file(path, content):
     path.write_text(content)
