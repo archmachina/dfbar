@@ -121,7 +121,7 @@ class TestRun:
         session.run()
 
         assert isinstance(captured["call_args"], str)
-        assert captured["call_args"].endswith('"He said \\"hi\\""')
+        assert captured["call_args"].endswith("'He said \"hi\"'")
 
     def test_run_adds_interactive_flag_when_stdin_is_a_tty(self, monkeypatch):
         session = make_session()
@@ -152,3 +152,44 @@ class TestRun:
         session.run()
 
         assert "-i" not in captured["call_args"]
+
+
+class TestRunRegressions:
+    @pytest.mark.parametrize(
+        "opt",
+        [
+            "costs $5 and $HOME",
+            "$(echo injected)",
+            "`echo injected`",
+            'He said "hi"',
+            "it's two words",
+            "back\\slash",
+            "trailing backslash\\",
+            '\\" ; echo injected ; \\"',
+            "a; b && c | d > e",
+            "*",
+            "line one\nline two",
+            "",
+        ],
+    )
+    @pytest.mark.parametrize("shell", [True, False])
+    def test_custom_opts_reach_the_engine_unchanged(self, tmp_path, monkeypatch, shell, opt):
+        # Regression test: with USE_SHELL, custom options were wrapped in
+        # double quotes with only " escaped, so the host shell still expanded
+        # variables, ran command substitutions and processed backslashes.
+        args_file = tmp_path / "args"
+        engine = tmp_path / "engine"
+        engine.write_text(f"#!/bin/sh\nprintf '%s\\0' \"$@\" > '{args_file}'\n")
+        engine.chmod(0o755)
+
+        session = make_session(custom_opts=["first", opt, "last"])
+        session.engine = str(engine)
+        session.shell = shell
+        session.docker_image = "sha256:xyz"
+        monkeypatch.setattr(dfbar.dfbar.sys.stdin, "isatty", lambda: False)
+
+        assert session.run() == 0
+
+        # Each argument ends with a NUL, so drop the empty item after the last one
+        received = args_file.read_text().split("\0")[:-1]
+        assert received[received.index("sha256:xyz") + 1:] == ["first", opt, "last"]

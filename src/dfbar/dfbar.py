@@ -185,8 +185,11 @@ class SpecSession():
         run_cmd = f"{self.engine} run --rm {interactive_arg} -t {self.run_opts} {self.docker_image} {self.image_opts}"
         if self.shell:
             call_args = run_cmd
+
+            # Quote each custom option so the shell passes it to the engine unchanged.
+            # RUN_OPTS and IMAGE_OPTS are left for the shell to expand.
             for opt in self.custom_opts:
-                call_args = '%s "%s"' % (call_args, opt.replace('"', '\\"'))
+                call_args = f"{call_args} {shlex.quote(opt)}"
         else:
             call_args = shlex.split(run_cmd)
             call_args = [os.path.expandvars(x) for x in call_args]
